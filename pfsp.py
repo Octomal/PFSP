@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from collections import deque
-from typing import Iterable, List, Sequence, Tuple, Union
+from typing import List, Sequence
 
 
 ProcessingTimes = Sequence[Sequence[float]]
@@ -16,11 +15,16 @@ class PFSPProblem:
         self.jobs = len(self.processing_times)
         self.machines = len(self.processing_times[0]) if self.jobs else 0
 
-    def completion_times(self, permutation: Permutation | None = None) -> List[List[float]]:
-        return compute_completion_times(self.processing_times, permutation)
+    def completion_times(
+        self,
+        permutation: Permutation | None = None,
+        *,
+        allow_partial: bool = False,
+    ) -> List[List[float]]:
+        return compute_completion_times(self.processing_times, permutation, allow_partial=allow_partial)
 
-    def makespan(self, permutation: Permutation | None = None) -> float:
-        return compute_makespan(self.processing_times, permutation)
+    def makespan(self, permutation: Permutation | None = None, *, allow_partial: bool = False) -> float:
+        return compute_makespan(self.processing_times, permutation, allow_partial=allow_partial)
 
     def solve(self, strategy: str = "neh") -> List[int]:
         return solve_pfsp(self.processing_times, strategy=strategy)
@@ -46,19 +50,30 @@ def _validate_processing_times(processing_times: ProcessingTimes) -> List[List[f
     return normalized
 
 
-def _normalize_permutation(permutation: Permutation | None, job_count: int) -> List[int]:
+def _normalize_permutation(
+    permutation: Permutation | None,
+    job_count: int,
+    *,
+    allow_partial: bool = False,
+) -> List[int]:
     if permutation is None:
         return list(range(job_count))
 
-    if len(permutation) != job_count:
+    if len(permutation) > job_count:
+        raise ValueError(f"permutation must contain at most {job_count} jobs")
+    if not allow_partial and len(permutation) != job_count:
         raise ValueError(f"permutation must contain {job_count} jobs")
 
     normalized = []
+    seen = set()
     for index, job in enumerate(permutation):
         if not isinstance(job, int):
             raise TypeError(f"permutation entry {index} must be an integer")
         if job < 0 or job >= job_count:
             raise ValueError(f"permutation entry {job} is out of range")
+        if job in seen:
+            raise ValueError(f"permutation contains duplicate job {job}")
+        seen.add(job)
         normalized.append(job)
 
     return normalized
@@ -67,6 +82,8 @@ def _normalize_permutation(permutation: Permutation | None, job_count: int) -> L
 def compute_completion_times(
     processing_times: ProcessingTimes,
     permutation: Permutation | None = None,
+    *,
+    allow_partial: bool = False,
 ) -> List[List[float]]:
     """Compute the completion times matrix for a given permutation.
 
@@ -75,9 +92,7 @@ def compute_completion_times(
     """
 
     normalized = _validate_processing_times(processing_times)
-    order = _normalize_permutation(permutation, len(normalized))
-    if permutation is None:
-        order = list(range(len(normalized)))
+    order = _normalize_permutation(permutation, len(normalized), allow_partial=allow_partial)
 
     completion_times_matrix: List[List[float]] = []
     for job_index, job in enumerate(order):
@@ -103,26 +118,35 @@ def compute_completion_times(
 def compute_makespan(
     processing_times: ProcessingTimes,
     permutation: Permutation | None = None,
+    *,
+    allow_partial: bool = False,
 ) -> float:
     """Compute the makespan of a given permutation."""
 
-    matrix = compute_completion_times(processing_times, permutation)
+    matrix = compute_completion_times(processing_times, permutation, allow_partial=allow_partial)
     return float(matrix[-1][-1]) if matrix else 0.0
 
 
-def makespan(processing_times: ProcessingTimes, permutation: Permutation | None = None) -> float:
+def makespan(
+    processing_times: ProcessingTimes,
+    permutation: Permutation | None = None,
+    *,
+    allow_partial: bool = False,
+) -> float:
     """Backward-compatible alias for :func:`compute_makespan`."""
 
-    return compute_makespan(processing_times, permutation)
+    return compute_makespan(processing_times, permutation, allow_partial=allow_partial)
 
 
 def evaluate_permutation(
     processing_times: ProcessingTimes,
     permutation: Permutation | None = None,
+    *,
+    allow_partial: bool = False,
 ) -> float:
     """Evaluate a job ordering by its makespan."""
 
-    return compute_makespan(processing_times, permutation)
+    return compute_makespan(processing_times, permutation, allow_partial=allow_partial)
 
 
 def johnson_rule(processing_times: ProcessingTimes) -> List[int]:
@@ -132,16 +156,18 @@ def johnson_rule(processing_times: ProcessingTimes) -> List[int]:
     if len(normalized[0]) != 2:
         raise ValueError("Johnson's rule requires exactly two machines")
 
-    queue: deque[Tuple[int, int, int]] = deque()
+    early_jobs: List[int] = []
+    late_jobs: List[int] = []
     for job in range(len(normalized)):
         p1, p2 = normalized[job][0], normalized[job][1]
         if p1 <= p2:
-            queue.append((min(p1, p2), p1, job))
+            early_jobs.append(job)
         else:
-            queue.appendleft((min(p1, p2), p1, job))
+            late_jobs.append(job)
 
-    ordered = [job for _, _, job in sorted(queue, key=lambda item: item[0])]
-    return ordered
+    early_jobs = sorted(early_jobs, key=lambda job: normalized[job][0])
+    late_jobs = sorted(late_jobs, key=lambda job: normalized[job][1], reverse=True)
+    return early_jobs + late_jobs
 
 
 def neh_heuristic(processing_times: ProcessingTimes) -> List[int]:
@@ -159,7 +185,7 @@ def neh_heuristic(processing_times: ProcessingTimes) -> List[int]:
         best_makespan = float("inf")
         for position in range(len(partial) + 1):
             candidate = partial[:position] + [job] + partial[position:]
-            candidate_makespan = compute_makespan(normalized, candidate)
+            candidate_makespan = compute_makespan(normalized, candidate, allow_partial=True)
             if candidate_makespan < best_makespan:
                 best_makespan = candidate_makespan
                 best_order = candidate
